@@ -1,0 +1,15 @@
+{
+  "id": "screenSaturation",
+  "name": "Screen Saturation",
+  "description": "Adjust desktop color intensity on Niri.",
+  "version": "1.0.0",
+  "type": "composite",
+  "capabilities": ["daemon", "dankbar-widget"],
+  "icon": "palette",
+  "components": {
+    "daemon": "./SaturationDaemon.qml",
+    "widget": "./SaturationWidget.qml"
+  },
+  "requires_dms": ">=2.1.0",
+  "permissions": ["settings_read", "settings_write"]
+}

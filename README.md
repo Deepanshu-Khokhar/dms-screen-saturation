@@ -54,6 +54,8 @@ The plugin uses one click-through overlay per monitor and applies both filters i
 
 If the slider changes but colors do not, check that the Niri include is present and the config validates. Installing or updating the plugin does not edit Niri's config or refresh the copied rules.
 
+After updating an already loaded copy of the plugin, reload DMS so it picks up the new JavaScript. On a systemd session, use `systemctl --user reload dms.service`. This does not restart Niri.
+
 ## Optional sharpness
 
 Stock Niri cannot apply sharpness. Saturation still works on stock Niri with the original or the current saturation rules.

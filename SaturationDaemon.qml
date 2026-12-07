@@ -10,15 +10,17 @@ PluginComponent {
     id: root
 
     readonly property int percent: Saturation.savedLevel(pluginData)
+    readonly property int sharpness: Saturation.savedSharpness(pluginData)
+    readonly property string effectNamespace: Saturation.layerNamespace(percent, sharpness)
 
     // A new namespace needs a new layer surface. Recreate the screen set only
-    // when the committed level changes. At 100% there is no layer at all.
+    // when a committed level changes. When both are neutral, there is no layer.
     Variants {
-        model: CompositorService.isNiri && root.percent !== Saturation.normal ? [root.percent] : []
+        model: CompositorService.isNiri && root.effectNamespace !== "" ? [root.effectNamespace] : []
 
         delegate: Variants {
             id: level
-            required property int modelData
+            required property string modelData
             model: Quickshell.screens
 
             delegate: PanelWindow {
@@ -27,7 +29,7 @@ PluginComponent {
                 color: "transparent"
                 mask: Region {}
                 WlrLayershell.layer: WlrLayer.Overlay
-                WlrLayershell.namespace: "dms-screen-saturation-" + level.modelData
+                WlrLayershell.namespace: level.modelData
                 WlrLayershell.exclusionMode: ExclusionMode.Ignore
                 WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
                 anchors {
@@ -56,6 +58,25 @@ PluginComponent {
             if (percent !== root.percent)
                 root.pluginService.savePluginData(root.pluginId, "percent", percent);
             return percent + "%";
+        }
+
+        function sharpnessStatus(): string {
+            if (!CompositorService.isNiri)
+                return "Requires Niri";
+            return root.pluginData.sharpnessEnabled === true ? root.sharpness + "%" : "Enable Sharpness in the plugin settings first";
+        }
+
+        function setSharpness(value: string): string {
+            if (!CompositorService.isNiri || !root.pluginService)
+                return "Screen Sharpness is not available";
+            if (root.pluginData.sharpnessEnabled !== true)
+                return "Enable Sharpness in the plugin settings first";
+            const sharpness = Number(value);
+            if (!/^\d{3}$/.test(value) || !Saturation.isSharpness(sharpness))
+                return `Use a multiple of ${Saturation.step} from ${Saturation.normal} to ${Saturation.sharpnessMaximum}`;
+            if (sharpness !== root.sharpness)
+                root.pluginService.savePluginData(root.pluginId, "sharpnessPercent", sharpness);
+            return sharpness + "%";
         }
     }
 }

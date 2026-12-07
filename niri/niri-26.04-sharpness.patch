@@ -1,0 +1,318 @@
+diff --git a/docs/wiki/Configuration:-Layer-Rules.md b/docs/wiki/Configuration:-Layer-Rules.md
+index 0b2ccf34de202aa81763adfa1990bbd8f5ab96f8..4a5d0fa8aecb43af943b1cdcfcb4cc8102c8c532 100644
+--- a/docs/wiki/Configuration:-Layer-Rules.md
++++ b/docs/wiki/Configuration:-Layer-Rules.md
+@@ -238,6 +238,7 @@ Override the background effect options for this surface.
+ - `blur`: set to `true` to enable blur behind this surface, or `false` to force-disable it.
+ - `noise`: amount of pixel noise added to the background (helps with color banding from blur).
+ - `saturation`: color saturation of the background (`0` is desaturated, `1` is normal, `2` is 200% saturation).
++- `sharpness`: sharpens the background using nearby pixels (`1` disables sharpening, `2` is the maximum).
+
+ See the [window effects page](./Window-Effects.md) for an overview of background effects.
+
+diff --git a/niri-config/src/appearance.rs b/niri-config/src/appearance.rs
+index a1c832714986221a874e2e78ea119d62f114fca0..019a763cd47db9ba37480551ec909027a9f0374b 100644
+--- a/niri-config/src/appearance.rs
++++ b/niri-config/src/appearance.rs
+@@ -1065,6 +1065,8 @@ pub struct BackgroundEffectRule {
+     pub noise: Option<FloatOrInt<0, 1000>>,
+     #[knuffel(child, unwrap(argument))]
+     pub saturation: Option<FloatOrInt<0, 1000>>,
++    #[knuffel(child, unwrap(argument))]
++    pub sharpness: Option<FloatOrInt<1, 2>>,
+ }
+
+ /// Resolved background effect rule.
+@@ -1087,6 +1089,8 @@ pub struct BackgroundEffect {
+
+     pub noise: Option<f64>,
+     pub saturation: Option<f64>,
++    /// `1.0` leaves the background unchanged.
++    pub sharpness: Option<f64>,
+ }
+
+ impl MergeWith<BackgroundEffectRule> for BackgroundEffect {
+@@ -1100,6 +1104,9 @@ impl MergeWith<BackgroundEffectRule> for BackgroundEffect {
+         if let Some(x) = part.saturation {
+             self.saturation = Some(x.0);
+         }
++        if let Some(x) = part.sharpness {
++            self.sharpness = Some(x.0);
++        }
+     }
+ }
+
+diff --git a/niri-config/src/lib.rs b/niri-config/src/lib.rs
+index 329b76696d817c54c77e4f29a1ea5e4779508996..2885416013eb3d71980f1b19a2059dfb63f7ade7 100644
+--- a/niri-config/src/lib.rs
++++ b/niri-config/src/lib.rs
+@@ -1877,6 +1877,7 @@ mod tests {
+                         blur: None,
+                         noise: None,
+                         saturation: None,
++                        sharpness: None,
+                     },
+                     popups: PopupsRule {
+                         opacity: None,
+@@ -1886,6 +1887,7 @@ mod tests {
+                             blur: None,
+                             noise: None,
+                             saturation: None,
++                            sharpness: None,
+                         },
+                     },
+                 },
+@@ -1928,6 +1930,7 @@ mod tests {
+                         blur: None,
+                         noise: None,
+                         saturation: None,
++                        sharpness: None,
+                     },
+                     popups: PopupsRule {
+                         opacity: None,
+@@ -1937,6 +1940,7 @@ mod tests {
+                             blur: None,
+                             noise: None,
+                             saturation: None,
++                            sharpness: None,
+                         },
+                     },
+                 },
+diff --git a/src/render_helpers/background_effect.rs b/src/render_helpers/background_effect.rs
+index d148b6c150cee758a8d059c885aea6c34959894c..3a1fffcbc5b5bf6139da1fa074ed0ea106d29954 100644
+--- a/src/render_helpers/background_effect.rs
++++ b/src/render_helpers/background_effect.rs
+@@ -36,6 +36,7 @@ pub struct Options {
+     pub xray: bool,
+     pub noise: Option<f64>,
+     pub saturation: Option<f64>,
++    pub sharpness: Option<f64>,
+ }
+
+ impl Options {
+@@ -44,6 +45,7 @@ impl Options {
+             || self.blur
+             || self.noise.is_some_and(|x| x > 0.)
+             || self.saturation.is_some_and(|x| x != 1.)
++            || self.sharpness.is_some_and(|x| x != 1.)
+     }
+ }
+
+@@ -126,6 +128,7 @@ impl BackgroundEffect {
+             xray: effect.xray == Some(true),
+             noise: effect.noise,
+             saturation: effect.saturation,
++            sharpness: effect.sharpness,
+         };
+
+         // If we have some background effect but xray wasn't explicitly set, default it to true
+@@ -179,6 +182,7 @@ impl BackgroundEffect {
+             1.
+         };
+         let saturation = self.options.saturation.unwrap_or(saturation) as f32;
++        let sharpening = self.options.sharpness.map_or(0., |x| (x - 1.) as f32);
+
+         if self.options.xray {
+             let Some(xray) = ctx.xray else {
+@@ -193,13 +197,14 @@ impl BackgroundEffect {
+                 blur,
+                 noise,
+                 saturation,
++                sharpening,
+                 &mut |elem| push(elem.into()),
+             );
+         } else {
+             // Render non-xray effect.
+             let elem = self
+                 .nonxray
+-                .render(ns, params, blur_options, noise, saturation);
++                .render(ns, params, blur_options, noise, saturation, sharpening);
+             push(elem.into());
+         }
+     }
+diff --git a/src/render_helpers/framebuffer_effect.rs b/src/render_helpers/framebuffer_effect.rs
+index 4dc529dbb407a50011113bf6b83302423379a7cf..912f92617fcaa5b45d8a9c029521518a103ada45 100644
+--- a/src/render_helpers/framebuffer_effect.rs
++++ b/src/render_helpers/framebuffer_effect.rs
+@@ -38,6 +38,7 @@ pub struct FramebufferEffectElement {
+     blur_options: Option<BlurOptions>,
+     noise: f32,
+     saturation: f32,
++    sharpening: f32,
+ }
+
+ #[derive(Debug)]
+@@ -68,6 +69,7 @@ impl FramebufferEffect {
+         blur_options: Option<BlurOptions>,
+         noise: f32,
+         saturation: f32,
++        sharpening: f32,
+     ) -> FramebufferEffectElement {
+         let (clip_geo, corner_radius) = params
+             .clip
+@@ -89,6 +91,7 @@ impl FramebufferEffect {
+             blur_options,
+             noise,
+             saturation,
++            sharpening,
+         }
+     }
+ }
+@@ -98,7 +101,8 @@ impl FramebufferEffectElement {
+         &self,
+         crop: Rectangle<f64, Logical>,
+         transform: Transform,
+-    ) -> [Uniform<'static>; 7] {
++        texture: &GlesTexture,
++    ) -> [Uniform<'static>; 9] {
+         let offset = crop.loc - (self.clip_geo.loc - self.geometry.loc);
+         let offset = Vec2::new(offset.x as f32, offset.y as f32);
+         let crop_size = Vec2::new(crop.size.w as f32, crop.size.h as f32);
+@@ -123,6 +127,11 @@ impl FramebufferEffectElement {
+             mat3_uniform("input_to_geo", input_to_clip_geo),
+             Uniform::new("noise", self.noise),
+             Uniform::new("saturation", self.saturation),
++            Uniform::new("sharpening", self.sharpening),
++            Uniform::new(
++                "pixel_step",
++                (1. / texture.width() as f32, 1. / texture.height() as f32),
++            ),
+             Uniform::new("bg_color", [0f32, 0., 0., 0.]),
+         ]
+     }
+@@ -391,7 +400,7 @@ impl RenderElement<GlesRenderer> for FramebufferEffectElement {
+         let program = Shaders::get_from_frame(frame).postprocess_and_clip.clone();
+         let uniforms = program
+             .is_some()
+-            .then(|| self.compute_uniforms(crop, frame.transformation()));
++            .then(|| self.compute_uniforms(crop, frame.transformation(), texture));
+         let uniforms = uniforms.as_ref().map_or(&[][..], |x| &x[..]);
+
+         frame.render_texture_from_to(
+diff --git a/src/render_helpers/shaders/mod.rs b/src/render_helpers/shaders/mod.rs
+index 7be9b159fde97328eb11d5872ba254a36c119055..43a46e92bbe70bb7d437e561bcb07d187ef3e994 100644
+--- a/src/render_helpers/shaders/mod.rs
++++ b/src/render_helpers/shaders/mod.rs
+@@ -118,6 +118,8 @@ impl Shaders {
+                     UniformName::new("input_to_geo", UniformType::Matrix3x3),
+                     UniformName::new("noise", UniformType::_1f),
+                     UniformName::new("saturation", UniformType::_1f),
++                    UniformName::new("sharpening", UniformType::_1f),
++                    UniformName::new("pixel_step", UniformType::_2f),
+                     UniformName::new("bg_color", UniformType::_4f),
+                 ],
+             )
+diff --git a/src/render_helpers/shaders/postprocess.frag b/src/render_helpers/shaders/postprocess.frag
+index f7c4c22c4735953b98a21596ffc0201c257baa80..2d673bcb1b08b371a8c3798ac5851f83aab6b9b1 100644
+--- a/src/render_helpers/shaders/postprocess.frag
++++ b/src/render_helpers/shaders/postprocess.frag
+@@ -1,5 +1,7 @@
+ uniform float noise;
+ uniform float saturation;
++uniform float sharpening;
++uniform vec2 pixel_step;
+ uniform vec4 bg_color;
+
+ // Sin-less white noise by David Hoskins (MIT License).
+@@ -16,6 +18,22 @@ vec3 saturate(vec3 color, float sat) {
+ }
+
+ vec4 postprocess(vec4 color) {
++    if (sharpening > 0.0) {
++        vec2 x = vec2(pixel_step.x, 0.0);
++        vec2 y = vec2(0.0, pixel_step.y);
++        vec3 left = texture2D(tex, v_coords - x).rgb;
++        vec3 right = texture2D(tex, v_coords + x).rgb;
++        vec3 above = texture2D(tex, v_coords - y).rgb;
++        vec3 below = texture2D(tex, v_coords + y).rgb;
++        vec3 average = 0.25 * (left + right + above + below);
++
++        // Bound the result to the neighborhood to avoid overshoot around strong edges.
++        vec3 low = min(color.rgb, min(min(left, right), min(above, below)));
++        vec3 high = max(color.rgb, max(max(left, right), max(above, below)));
++        color.rgb = min(clamp(color.rgb + sharpening * (color.rgb - average), low, high),
++                        vec3(color.a));
++    }
++
+     if (saturation != 1.0) {
+         color.rgb = saturate(color.rgb, saturation);
+     }
+diff --git a/src/render_helpers/xray.rs b/src/render_helpers/xray.rs
+index f4b4f861e02e10333dd7ec572479a15f90e3e37a..493f6088efc1f443453196e3a3980f3c23d40fe8 100644
+--- a/src/render_helpers/xray.rs
++++ b/src/render_helpers/xray.rs
+@@ -6,10 +6,10 @@ use glam::{Mat3, Vec2};
+ use niri_config::CornerRadius;
+ use smithay::backend::renderer::element::{Element, Id, RenderElement};
+ use smithay::backend::renderer::gles::{
+-    GlesError, GlesFrame, GlesRenderer, GlesTexProgram, Uniform,
++    GlesError, GlesFrame, GlesRenderer, GlesTexProgram, GlesTexture, Uniform,
+ };
+ use smithay::backend::renderer::utils::{CommitCounter, OpaqueRegions};
+-use smithay::backend::renderer::Color32F;
++use smithay::backend::renderer::{Color32F, Texture as _};
+ use smithay::utils::user_data::UserDataMap;
+ use smithay::utils::{Buffer, Logical, Physical, Point, Rectangle, Scale, Size, Transform};
+
+@@ -79,6 +79,7 @@ pub struct XrayElement {
+     blur: bool,
+     noise: f32,
+     saturation: f32,
++    sharpening: f32,
+     bg_color: Color32F,
+     program: Option<GlesTexProgram>,
+ }
+@@ -102,6 +103,7 @@ impl Xray {
+         blur: bool,
+         noise: f32,
+         saturation: f32,
++        sharpening: f32,
+         push: &mut dyn FnMut(XrayElement),
+     ) {
+         let program = Shaders::get(ctx.renderer).postprocess_and_clip.clone();
+@@ -200,6 +202,7 @@ impl Xray {
+                     blur,
+                     noise,
+                     saturation,
++                    sharpening,
+                     bg_color: *bg_color,
+                     program: program.clone(),
+                 };
+@@ -250,6 +253,7 @@ impl Xray {
+                 blur,
+                 noise,
+                 saturation,
++                sharpening,
+                 bg_color: self.backdrop_color,
+                 program: program.clone(),
+             };
+@@ -259,7 +263,7 @@ impl Xray {
+ }
+
+ impl XrayElement {
+-    fn compute_uniforms(&self) -> [Uniform<'static>; 7] {
++    fn compute_uniforms(&self, texture: &GlesTexture) -> [Uniform<'static>; 9] {
+         [
+             Uniform::new("niri_scale", self.scale),
+             Uniform::new("geo_size", <[f32; 2]>::from(self.clip_geo_size)),
+@@ -267,6 +271,11 @@ impl XrayElement {
+             mat3_uniform("input_to_geo", self.input_to_clip_geo),
+             Uniform::new("noise", self.noise),
+             Uniform::new("saturation", self.saturation),
++            Uniform::new("sharpening", self.sharpening),
++            Uniform::new(
++                "pixel_step",
++                (1. / texture.width() as f32, 1. / texture.height() as f32),
++            ),
+             Uniform::new("bg_color", self.bg_color.components()),
+         ]
+     }
+@@ -339,7 +348,7 @@ impl RenderElement<GlesRenderer> for XrayElement {
+             damage
+         };
+
+-        let uniforms = self.program.is_some().then(|| self.compute_uniforms());
++        let uniforms = self.program.is_some().then(|| self.compute_uniforms(&texture));
+         let uniforms = uniforms.as_ref().map_or(&[][..], |x| &x[..]);
+
+         frame.render_texture_from_to(
